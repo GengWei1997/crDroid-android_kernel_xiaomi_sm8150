@@ -76,6 +76,13 @@ modules.builtin
 !.gitignore
 !.mailmap
 !.cocciconfig
+!.github
+
+#
+# Out-of-tree build directory and downloaded toolchain (see .github/workflows)
+#
+/out/
+/toolchain/
 
 #
 # Generated include files
@@ -129,3 +136,9 @@ kernel/configs/android-*.cfg
 #Ignoring Android.bp link file
 #
 Android.bp
+
+#
+# Build-time patches, which the quilt rules above would swallow
+#
+!/.github/patches/
+!/.github/patches/*.patch

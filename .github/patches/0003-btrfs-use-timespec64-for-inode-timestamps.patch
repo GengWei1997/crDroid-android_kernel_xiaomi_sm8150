@@ -1,0 +1,40 @@
+Subject: btrfs: use timespec64 for inode timestamps
+
+This tree carries the vfs switch to struct timespec64 (upstream 95582b00838d)
+but btrfs was never updated, because Android never builds it. Docker's btrfs
+storage driver needs CONFIG_BTRFS_FS=y, and it fails to compile:
+
+  fs/btrfs/inode.c:6627:19: error: initializing 'struct timespec' with an
+  expression of incompatible type 'struct timespec64'
+
+Change the two remaining locals to timespec64, same as upstream did.
+---
+ fs/btrfs/file.c  | 2 +-
+ fs/btrfs/inode.c | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/fs/btrfs/file.c b/fs/btrfs/file.c
+--- a/fs/btrfs/file.c
++++ b/fs/btrfs/file.c
+@@ -2737,7 +2737,7 @@ static int btrfs_punch_hole(struct inode *inode, loff_t offset, loff_t len)
+ 		 * for detecting, at fsync time, if the inode isn't yet in the
+ 		 * log tree or it's there but not up to date.
+ 		 */
+-		struct timespec now = current_time(inode);
++		struct timespec64 now = current_time(inode);
+ 
+ 		inode_inc_iversion(inode);
+ 		inode->i_mtime = now;
+diff --git a/fs/btrfs/inode.c b/fs/btrfs/inode.c
+--- a/fs/btrfs/inode.c
++++ b/fs/btrfs/inode.c
+@@ -6624,7 +6624,7 @@ int btrfs_add_link(struct btrfs_trans_handle *trans,
+ 	 * values (the ones it had when the fsync was done).
+ 	 */
+ 	if (!test_bit(BTRFS_FS_LOG_RECOVERING, &root->fs_info->flags)) {
+-		struct timespec now = current_time(&parent_inode->vfs_inode);
++		struct timespec64 now = current_time(&parent_inode->vfs_inode);
+ 
+ 		parent_inode->vfs_inode.i_mtime = now;
+ 		parent_inode->vfs_inode.i_ctime = now;
+ 

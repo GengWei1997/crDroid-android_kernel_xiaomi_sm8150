@@ -1,0 +1,195 @@
+name: 🐧 构建内核 (raphael)
+
+# 编译 raphael(红米 K20 Pro / 小米 9T Pro)的内核,打成 AnyKernel3 刷机包发到
+# Releases。活都在 .github/scripts/build.sh 里干,CI 和本地跑的是同一份脚本。
+
+on:
+  push:
+    branches: ['**']
+    paths-ignore:
+      - '**.md'
+      - 'Documentation/**'
+      - 'LICENSES/**'
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      clang_url:
+        description: 'Clang 工具链压缩包地址(留空用默认值)'
+        type: string
+        required: false
+        default: ''
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  ARCH: arm64
+  DEFCONFIG: vendor/sm8150-perf_defconfig
+  CONFIG_FRAGMENTS: vendor/debugfs.config vendor/xiaomi/sm8150-common.config vendor/xiaomi/raphael.config
+  DEVICE: raphael
+  # 容器支持,改成 0 就是原版内核
+  DROIDSPACES: '1'
+  # Docker 需要的内核选项,改成 0 就不加
+  DOCKER: '1'
+  CLANG_URL: https://github.com/bachnxuan/aosp_clang_mirror/releases/download/clang-r563880c-13989888/clang-r563880c.tar.gz
+  ANYKERNEL_URL: https://github.com/osm0sis/AnyKernel3.git
+  ANYKERNEL_BRANCH: master
+  KBUILD_BUILD_USER: github-actions
+  KBUILD_BUILD_HOST: crdroid-ci
+  CCACHE_DIR: /home/runner/.cache/ccache
+  CCACHE_MAXSIZE: 4G
+  USE_CCACHE: '1'
+
+jobs:
+  build:
+    name: 🔨 编译内核并打包刷机包
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    outputs:
+      zip_name: ${{ steps.build.outputs.zip_name }}
+      kernel_release: ${{ steps.build.outputs.kernel_release }}
+      ksu_version: ${{ steps.build.outputs.ksu_version }}
+      ksu_tag: ${{ steps.build.outputs.ksu_tag }}
+      susfs_version: ${{ steps.build.outputs.susfs_version }}
+    steps:
+      - name: 📥 拉取内核源码
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: 📦 安装编译依赖
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            bc bison build-essential ccache cpio device-tree-compiler flex \
+            libelf-dev libssl-dev python3 rsync zip
+
+      - name: 🧹 腾出磁盘空间
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+                      /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          df -h /
+
+      - name: 🔧 确定工具链地址
+        id: toolchain
+        env:
+          CLANG_URL_INPUT: ${{ inputs.clang_url }}
+        run: |
+          url=${CLANG_URL_INPUT:-$CLANG_URL}
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "cache_key=$(printf '%s' "$url" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "使用工具链:$url"
+
+      - name: ♻️ 恢复 ccache 缓存
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ env.DEVICE }}-${{ steps.toolchain.outputs.cache_key }}-${{ github.sha }}
+          restore-keys: |
+            ccache-${{ env.DEVICE }}-${{ steps.toolchain.outputs.cache_key }}-
+            ccache-${{ env.DEVICE }}-
+
+      - name: 🔨 编译并打包
+        id: build
+        env:
+          CLANG_URL: ${{ steps.toolchain.outputs.url }}
+          OUT_DIR: ${{ github.workspace }}/out
+          TOOLCHAIN_DIR: ${{ github.workspace }}/toolchain/clang
+        run: |
+          ccache -M "$CCACHE_MAXSIZE" >/dev/null
+          ccache -z >/dev/null
+          .github/scripts/build.sh all
+          ccache -s | head -8
+
+      - name: 📋 构建概要
+        if: always()
+        run: |
+          {
+            echo "### 🐧 内核构建"
+            echo
+            echo "| 项目 | 内容 |"
+            echo "| --- | --- |"
+            echo "| 机型 | \`$DEVICE\` |"
+            echo "| 内核版本 | \`${KERNEL_RELEASE:-无}\` |"
+            echo "| KernelSU-Next | \`${KSU_VERSION:-未启用}${KSU_TAG:+ ($KSU_TAG)}\` |"
+            echo "| SUSFS | \`${SUSFS_VERSION:-未启用}\` |"
+            echo "| defconfig | \`$DEFCONFIG\` |"
+            echo "| 配置片段 | \`$CONFIG_FRAGMENTS\` |"
+            echo "| Droidspaces | \`$([ "$DROIDSPACES" = 1 ] && echo 已启用 || echo 未启用)\` |"
+            echo "| Docker 选项 | \`$([ "$DOCKER" = 1 ] && echo 已启用 || echo 未启用)\` |"
+            echo "| 工具链 | \`$(basename "${{ steps.toolchain.outputs.url }}")\` |"
+            echo "| 刷机包 | \`${ZIP_NAME:-无}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: ⬆️ 上传 AnyKernel3 刷机包
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ env.DEVICE }}-anykernel3-${{ steps.build.outputs.kernel_release }}
+          path: out/artifacts/*.zip
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: ⬆️ 上传内核镜像等原始产物
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ env.DEVICE }}-images-${{ steps.build.outputs.kernel_release }}
+          path: |
+            out/artifacts/Image
+            out/artifacts/dtb
+            out/artifacts/dtbo.img
+            out/artifacts/kernel-config
+          if-no-files-found: error
+
+  release:
+    name: 🚀 发布到 Releases
+    needs: build
+    # PR 的令牌没有写权限,跳过
+    if: >-
+      github.event_name != 'pull_request' &&
+      needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: 📥 下载刷机包
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ env.DEVICE }}-anykernel3-${{ needs.build.outputs.kernel_release }}
+          path: dist
+
+      - name: 🚀 创建 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ env.DEVICE }}-${{ needs.build.outputs.kernel_release }}-${{ github.run_number }}
+          RELEASE_TITLE: 🐧 ${{ env.DEVICE }} ${{ needs.build.outputs.kernel_release }}
+          KERNEL_RELEASE: ${{ needs.build.outputs.kernel_release }}
+          KSU_VERSION: ${{ needs.build.outputs.ksu_version }}
+          KSU_TAG: ${{ needs.build.outputs.ksu_tag }}
+          SUSFS_VERSION: ${{ needs.build.outputs.susfs_version }}
+        run: |
+          notes=$(cat <<EOF
+          ### 🐧 crDroid 内核 · ${DEVICE}(红米 K20 Pro / 小米 9T Pro)
+
+          | 项目 | 内容 |
+          | --- | --- |
+          | 📱 机型 | \`${DEVICE}\` |
+          | 🧩 内核版本 | \`${KERNEL_RELEASE}\` |
+          | 🔑 KernelSU-Next | \`${KSU_VERSION:-未启用}${KSU_TAG:+ ($KSU_TAG)}\` |
+          | 🛡️ SUSFS | \`${SUSFS_VERSION:-未启用}\` |
+          | 📦 容器支持 | Droidspaces $([ "$DROIDSPACES" = 1 ] && echo 已启用 || echo 未启用) |
+          | 🐳 Docker 选项 | $([ "$DOCKER" = 1 ] && echo 已启用 || echo 未启用) |
+          | 🔗 源码 | \`${GITHUB_SHA}\` |
+          | ⚙️ 构建 | [run #${GITHUB_RUN_NUMBER}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) |
+
+          ⬇️ 下载下面的 zip,用 TWRP / OrangeFox 之类的 recovery 刷入即可。
+          ⚠️ 刷机前请自行备份 boot 与 dtbo 分区。
+          EOF
+          )
+          gh release create "$TAG" dist/*.zip \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$RELEASE_TITLE" \
+            --notes "$notes"
