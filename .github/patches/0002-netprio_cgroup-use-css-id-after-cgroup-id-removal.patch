@@ -1,0 +1,70 @@
+Subject: netprio_cgroup: use css->id instead of the removed cgroup->id
+
+This tree carries the backport c8c76d356053 ("BACKPORT: cgroup: use
+cgrp->kn->id as the cgroup ID"), which drops the "id" member from struct
+cgroup. Upstream, the same change (743210386c03) also converted the netprio
+controller to css->id, but those hunks were left out of the backport because
+CONFIG_CGROUP_NET_PRIO is off in the Android configs. Turning it on - which
+Droidspaces needs for per-container network priorities - therefore breaks the
+build:
+
+  include/net/netprio_cgroup.h:35:21: error: no member named 'id' in 'struct cgroup'
+
+Apply the missing hunks: use the per-subsystem-state id, which is what the
+priomap is indexed by upstream after that commit.
+---
+ include/net/netprio_cgroup.h |  2 +-
+ net/core/netprio_cgroup.c    |  8 ++++----
+ 2 files changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/include/net/netprio_cgroup.h b/include/net/netprio_cgroup.h
+--- a/include/net/netprio_cgroup.h
++++ b/include/net/netprio_cgroup.h
+@@ -32,7 +32,7 @@ static inline u32 task_netprioidx(struct task_struct *p)
+
+ 	rcu_read_lock();
+ 	css = task_css(p, net_prio_cgrp_id);
+-	idx = css->cgroup->id;
++	idx = css->id;
+ 	rcu_read_unlock();
+ 	return idx;
+ }
+diff --git a/net/core/netprio_cgroup.c b/net/core/netprio_cgroup.c
+--- a/net/core/netprio_cgroup.c
++++ b/net/core/netprio_cgroup.c
+@@ -98,7 +98,7 @@ static int extend_netdev_table(struct net_device *dev, u32 target_idx)
+ static u32 netprio_prio(struct cgroup_subsys_state *css, struct net_device *dev)
+ {
+ 	struct netprio_map *map = rcu_dereference_rtnl(dev->priomap);
+-	int id = css->cgroup->id;
++	int id = css->id;
+
+ 	if (map && id < map->priomap_len)
+ 		return map->priomap[id];
+@@ -118,7 +118,7 @@ static int netprio_set_prio(struct cgroup_subsys_state *css,
+ 			    struct net_device *dev, u32 prio)
+ {
+ 	struct netprio_map *map;
+-	int id = css->cgroup->id;
++	int id = css->id;
+ 	int ret;
+
+ 	/* avoid extending priomap for zero writes */
+@@ -182,7 +182,7 @@ static void cgrp_css_free(struct cgroup_subsys_state *css)
+
+ static u64 read_prioidx(struct cgroup_subsys_state *css, struct cftype *cft)
+ {
+-	return css->cgroup->id;
++	return css->id;
+ }
+
+ static int read_priomap(struct seq_file *sf, void *v)
+@@ -244,7 +244,7 @@ static void net_prio_attach(struct cgroup_taskset *tset)
+ 	cgroup_sk_alloc_disable();
+
+ 	cgroup_taskset_for_each(p, css, tset) {
+-		void *v = (void *)(unsigned long)css->cgroup->id;
++		void *v = (void *)(unsigned long)css->id;
+
+ 		task_lock(p);
+ 		iterate_fd(p->files, 0, update_netprio, v);

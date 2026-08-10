@@ -1,0 +1,38 @@
+Subject: cgroup: also expose prefixed file names on noprefix hierarchies
+
+Android mounts the cgroup v1 hierarchies with "noprefix", so the control
+files appear as "state" rather than "freezer.state". Container runtimes
+written for a normal Linux layout - Droidspaces, LXC, and the tools they
+drive - look for the prefixed names and fail to set up the container.
+
+Keep the unprefixed name that Android depends on and add a symlink under
+the prefixed name, so both layouts resolve.
+
+Source: ravindu644/Droidspaces-OSS, Documentation/resources/kernel-patches/
+        non-GKI/02.fix_restore cgroup file prefix handling .patch
+        (reindented, and a comment added)
+---
+ kernel/cgroup/cgroup.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/kernel/cgroup/cgroup.c b/kernel/cgroup/cgroup.c
+--- a/kernel/cgroup/cgroup.c
++++ b/kernel/cgroup/cgroup.c
+@@ -3792,6 +3792,17 @@ static int cgroup_add_file(struct cgroup_subsys_state *css, struct cgroup *cgrp,
+ 		spin_unlock_irq(&cgroup_file_kn_lock);
+ 	}
+
++	/*
++	 * Android mounts the v1 hierarchies with "noprefix", so the files show up
++	 * as e.g. "state" instead of "freezer.state". Container runtimes such as
++	 * Droidspaces and LXC look for the prefixed names, so offer both.
++	 */
++	if (cft->ss && (cgrp->root->flags & CGRP_ROOT_NOPREFIX) &&
++	    !(cft->flags & CFTYPE_NO_PREFIX)) {
++		snprintf(name, CGROUP_FILE_NAME_MAX, "%s.%s", cft->ss->name, cft->name);
++		kernfs_create_link(cgrp->kn, name, kn);
++	}
++
+ 	return 0;
+ }
+

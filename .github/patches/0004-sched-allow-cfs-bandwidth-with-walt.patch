@@ -1,0 +1,35 @@
+Subject: sched: allow CFS bandwidth control together with WALT
+
+7055ef02fb5f ("ANDROID: sched: Disallow WALT with CFS bandwidth control") made
+CFS_BANDWIDTH depend on !SCHED_WALT, because throttling CFS tasks corrupted the
+WALT statistics and could panic the device on a negative
+cumulative_runnable_avg. WALT is this SoC's scheduler, so the dependency leaves
+CFS_BANDWIDTH unselectable and "docker run --cpus/--cpu-quota" unavailable.
+
+The WALT side was fixed a week later by 03eb5e45eafd ("ANDROID: sched: WALT: Add
+support for CFS_BANDWIDTH"), and 5d41eafc92c2 reverted the guard along with it.
+Both are in this tree - kernel/sched/fair.c has the walt_*_cfs_rq_stats() and
+walt_*_throttled_cfs_rq_stats() helpers under
+"#ifdef CONFIG_SCHED_WALT / #ifdef CONFIG_CFS_BANDWIDTH" - but the guard line
+came back through a later merge of the branch that never had the revert
+(git blame points at 7055ef02fb5f).
+
+Comment the line out, keeping the reason next to it.
+---
+ init/Kconfig | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/init/Kconfig b/init/Kconfig
+--- a/init/Kconfig
++++ b/init/Kconfig
+@@ -833,7 +833,9 @@ config FAIR_GROUP_SCHED
+ config CFS_BANDWIDTH
+ 	bool "CPU bandwidth provisioning for FAIR_GROUP_SCHED"
+ 	depends on FAIR_GROUP_SCHED
+-	depends on !SCHED_WALT
++	# WALT learned to account for throttled CFS tasks in 03eb5e45eafd, which is
++	# in this tree, so the guard below is not needed here.
++	# depends on !SCHED_WALT
+ 	default n
+ 	help
+ 	  This option allows users to define CPU bandwidth rates (limits) for
